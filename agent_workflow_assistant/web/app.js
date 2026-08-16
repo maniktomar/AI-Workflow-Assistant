@@ -38,12 +38,9 @@ let templates = [];
 let latestRun = null;
 
 const toolDescriptions = {
-  load_events: "Loads workflow evidence from the selected operational dataset.",
   load_jsonl_events: "Loads workflow evidence from the selected operational dataset.",
-  profile_events: "Profiles events, detects anomalies, and breaks down channels & categories.",
-  profile_sales_events: "Profiles events, detects anomalies, and breaks down channels & categories.",
+  profile_sales_events: "Profiles revenue, channels, categories, and possible anomalies.",
   review_risk_signals: "Reviews anomaly rate and assigns an operational risk level.",
-  recommend_actions: "Turns analysis results into practical business next steps.",
   recommend_workflow_actions: "Turns analysis results into practical business next steps.",
 };
 
@@ -102,9 +99,7 @@ async function renderStepsWithTimeline(run, animate = true) {
 }
 
 function renderMetrics(run) {
-  const profile = run.steps.find((step) =>
-    step.tool_name === "profile_events" || step.tool_name === "profile_sales_events"
-  )?.result || {};
+  const profile = run.steps.find((step) => step.tool_name === "profile_sales_events")?.result || {};
   metrics.events.textContent = profile.event_count ?? "--";
   metrics.revenue.textContent = profile.total_revenue ? profile.total_revenue.toLocaleString() : "--";
   metrics.channel.textContent = profile.top_channel || "--";

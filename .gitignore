@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+.env
+.pytest_cache/
+*.log
+
+# Runtime artefacts: uploaded files and saved run history are local, never committed.
+data/uploads/
+data/agent_runs.json

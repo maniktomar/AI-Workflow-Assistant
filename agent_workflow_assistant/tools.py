@@ -1,30 +1,18 @@
-"""Tool functions for the AI Agent Workflow Assistant.
-
-Each tool follows the signature ``(tool_input: dict) -> dict`` and is
-registered in ``TOOL_REGISTRY`` at the bottom of this module.  The workflow
-engine looks tools up by name and passes ``tool_input`` constructed from the
-step's own ``tool_input`` merged with state injections.
-"""
-
 from __future__ import annotations
 
-import csv
 import json
+import csv
 import re
-from collections import Counter
 from io import BytesIO
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
+
 
 ToolFn = Callable[[dict[str, Any]], dict[str, Any]]
 
 
-# ---------------------------------------------------------------------------
-# Data loading
-# ---------------------------------------------------------------------------
-
-def load_events(tool_input: dict[str, Any]) -> dict[str, Any]:
-    """Load events from JSONL, CSV, JSON, or PDF files."""
+def load_jsonl_events(tool_input: dict[str, Any]) -> dict[str, Any]:
     path = Path(tool_input.get("path", "data/sample_sales_events.jsonl"))
     limit = int(tool_input.get("limit", 25))
     events: list[dict[str, Any]] = []
@@ -114,10 +102,6 @@ def _extract_ocr_text_from_pdf_page(path: Path, page_index: int) -> tuple[str, s
         return "", f"OCR failed for page {page_index + 1}: {exc}"
 
 
-# ---------------------------------------------------------------------------
-# Helpers for column detection (schema-agnostic)
-# ---------------------------------------------------------------------------
-
 def _extract_first_amount(text: str) -> float:
     match = re.search(r"(?:[$£€]\s*)?(\d{1,3}(?:,\d{3})*(?:\.\d{2})|\d+(?:\.\d{2})?)", text)
     return float(match.group(1).replace(",", "")) if match else 0
@@ -125,10 +109,7 @@ def _extract_first_amount(text: str) -> float:
 
 def _text_has_risk_signal(text: str) -> bool:
     lowered = text.lower()
-    return any(keyword in lowered for keyword in [
-        "anomaly", "incident", "failed", "error", "risk", "urgent",
-        "critical", "outage", "breach", "escalate",
-    ])
+    return any(keyword in lowered for keyword in ["anomaly", "incident", "failed", "error", "risk", "urgent"])
 
 
 def _as_float(value: Any, default: float = 0) -> float:
@@ -163,50 +144,26 @@ def _truthy(value: Any) -> bool:
         return value
     if value is None:
         return False
-    return str(value).strip().lower() in {
-        "1", "true", "yes", "y", "anomaly", "failed", "error",
-        "critical", "high", "urgent", "breach", "outage",
-    }
+    return str(value).strip().lower() in {"1", "true", "yes", "y", "anomaly", "failed", "error"}
 
 
-# ---------------------------------------------------------------------------
-# Event profiling (generic — works for sales, incidents, support, projects)
-# ---------------------------------------------------------------------------
-
-def profile_events(tool_input: dict[str, Any]) -> dict[str, Any]:
-    """Profile events by auto-detecting columns for amount, quantity, channel,
-    category, and anomaly signals.  Works for any domain."""
+def profile_sales_events(tool_input: dict[str, Any]) -> dict[str, Any]:
     events = tool_input.get("events", [])
     sample = events[0] if events else {}
+    amount_key = _first_present(sample, ["order_amount", "amount", "revenue", "total", "price", "value"])
+    quantity_key = _first_present(sample, ["quantity", "qty", "units", "count"])
+    channel_key = _first_present(sample, ["sales_channel", "channel", "source", "platform"])
+    category_key = _first_present(sample, ["category", "product_category", "type", "segment"])
+    anomaly_key = _first_present(sample, ["is_anomaly", "anomaly", "is_error", "status", "risk_flag"])
 
-    amount_key = _first_present(sample, [
-        "order_amount", "amount", "revenue", "total", "price", "value",
-        "cost", "impact_score", "severity_score", "resolution_time",
-    ])
-    quantity_key = _first_present(sample, [
-        "quantity", "qty", "units", "count", "affected_users", "ticket_count",
-    ])
-    channel_key = _first_present(sample, [
-        "sales_channel", "channel", "source", "platform", "component",
-        "service", "department", "team",
-    ])
-    category_key = _first_present(sample, [
-        "category", "product_category", "type", "segment", "severity",
-        "priority", "incident_type", "ticket_type",
-    ])
-    anomaly_key = _first_present(sample, [
-        "is_anomaly", "anomaly", "is_error", "status", "risk_flag",
-        "is_critical", "breached_sla", "needs_escalation",
-    ])
-
-    total_revenue = sum(_as_float(event.get(amount_key, 0)) for event in events) if amount_key else 0
+    total_revenue = sum(_as_float(event.get(amount_key, 0)) for event in events)
     channels = Counter(event.get(channel_key, "unknown") for event in events)
     categories = Counter(event.get(category_key, "unknown") for event in events)
     anomalies = [
         event
         for event in events
-        if (amount_key and _as_float(event.get(amount_key, 0)) <= 0)
-        or (quantity_key and _as_int(event.get(quantity_key, 1), 1) <= 0)
+        if _as_float(event.get(amount_key, 0)) <= 0
+        or _as_int(event.get(quantity_key, 1), 1) <= 0
         or _truthy(event.get(anomaly_key))
     ]
 
@@ -227,14 +184,10 @@ def profile_events(tool_input: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# ---------------------------------------------------------------------------
-# Risk review
-# ---------------------------------------------------------------------------
-
 def review_risk_signals(tool_input: dict[str, Any]) -> dict[str, Any]:
-    """Assess risk based on anomaly count and event count from shared state."""
-    anomaly_count = int(tool_input.get("anomaly_count", 0))
-    event_count = int(tool_input.get("event_count", 0))
+    profile = tool_input.get("profile", {})
+    anomaly_count = int(profile.get("anomaly_count", 0))
+    event_count = int(profile.get("event_count", 0))
     anomaly_rate = round((anomaly_count / event_count) * 100, 2) if event_count else 0
     risk_level = "high" if anomaly_rate >= 10 else "medium" if anomaly_count else "low"
 
@@ -242,50 +195,33 @@ def review_risk_signals(tool_input: dict[str, Any]) -> dict[str, Any]:
         "risk_level": risk_level,
         "anomaly_rate_percent": anomaly_rate,
         "review_note": (
-            "Escalate before publishing KPIs. High anomaly concentration detected."
+            "Escalate before publishing KPIs."
             if risk_level == "high"
-            else "Continue monitoring. Keep human review available for edge cases."
-            if risk_level == "medium"
-            else "Risk is within acceptable bounds. Proceed with normal operations."
+            else "Continue monitoring and keep human review available."
         ),
     }
 
 
-# ---------------------------------------------------------------------------
-# Action recommendations
-# ---------------------------------------------------------------------------
-
-def recommend_actions(tool_input: dict[str, Any]) -> dict[str, Any]:
-    """Produce stakeholder-ready recommended actions."""
-    anomaly_count = int(tool_input.get("anomaly_count", 0))
-    event_count = int(tool_input.get("event_count", 0))
-    risk_level = tool_input.get("risk_level", "low")
-
-    actions: list[str] = [
+def recommend_workflow_actions(tool_input: dict[str, Any]) -> dict[str, Any]:
+    profile = tool_input.get("profile", {})
+    risk = tool_input.get("risk", {})
+    actions = [
         "Create a one-page operations summary for stakeholders.",
         "Route high-risk anomalies to a human reviewer before escalation.",
     ]
-    if anomaly_count:
-        actions.insert(0, "Investigate anomalous events before publishing KPIs.")
-    if event_count < 10:
+    if profile.get("anomaly_count", 0):
+        actions.insert(0, "Investigate anomalous transactions before publishing KPIs.")
+    if profile.get("event_count", 0) < 10:
         actions.append("Increase sample size before making production decisions.")
-    if risk_level == "high":
+    if risk.get("risk_level") == "high":
         actions.insert(0, "Pause automated downstream reporting until risk review is complete.")
 
     return {"actions": actions}
 
 
-# ---------------------------------------------------------------------------
-# Tool registry
-# ---------------------------------------------------------------------------
-
 TOOL_REGISTRY: dict[str, ToolFn] = {
-    "load_events": load_events,
-    # Keep legacy names as aliases so old saved runs still work.
-    "load_jsonl_events": load_events,
-    "profile_events": profile_events,
-    "profile_sales_events": profile_events,
+    "load_jsonl_events": load_jsonl_events,
+    "profile_sales_events": profile_sales_events,
     "review_risk_signals": review_risk_signals,
-    "recommend_actions": recommend_actions,
-    "recommend_workflow_actions": recommend_actions,
+    "recommend_workflow_actions": recommend_workflow_actions,
 }
